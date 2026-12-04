@@ -1,0 +1,235 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Jabatan {
+  KEPALA_TOKO
+  KASIR
+  KOKI
+  WAITER
+}
+
+enum StatusPesanan {
+  DIBUAT
+  SELESAI
+  DIBAYAR
+}
+
+// Asal pesanan: dimasukkan Waiter (alur lama) atau dibuat pelanggan lewat QR Code meja.
+enum SumberPesanan {
+  WAITER
+  QR_PELANGGAN
+}
+
+// Status transaksi pembayaran digital (hasil pemetaan status resmi Midtrans).
+enum StatusTransaksi {
+  MENUNGGU
+  BERHASIL
+  GAGAL
+  KEDALUWARSA
+  DIBATALKAN
+  DIKEMBALIKAN
+}
+
+model Karyawan {
+  id           Int       @id @default(autoincrement())
+  nama         String
+  jabatan      Jabatan
+  email        String    @unique
+  password     String
+  aktif        Boolean   @default(true)
+  clockedInAt  DateTime  @default(now())
+  clockedOutAt DateTime?
+  waiterOrders Pesanan[] @relation("WaiterOrders")
+  kokiOrders   Pesanan[] @relation("KokiOrders")
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("karyawan")
+}
+
+model Produk {
+  id        String      @id @default(uuid())
+  nama      String
+  deskripsi String?
+  harga     Float
+  gambarUrl String?
+  kategori  String?
+  tersedia  Boolean     @default(true)
+  OrderItem OrderItem[]
+  Resep     Resep[] // Relasi ke resep produk
+
+  @@map("produk")
+}
+
+model StokBahan {
+  id                Int                 @id @default(autoincrement())
+  namaBahan         String              @unique
+  jumlah            Int
+  satuan            String
+  createdAt         DateTime            @default(now())
+  updatedAt         DateTime            @updatedAt
+  SnapshotStokBahan SnapshotStokBahan[]
+  Resep             Resep[] // Relasi bahan digunakan dalam resep
+
+  @@map("stok_bahan")
+}
+
+model Pengeluaran {
+  id        String   @id @default(uuid())
+  tanggal   DateTime @default(now())
+  deskripsi String?
+  jumlah    Float
+
+  @@map("pengeluaran")
+}
+
+model Resep {
+  id          String    @id @default(uuid())
+  idProduk    String
+  produk      Produk    @relation(fields: [idProduk], references: [id], onDelete: Cascade)
+  idBahan     Int
+  bahan       StokBahan @relation(fields: [idBahan], references: [id], onDelete: Cascade)
+  kuantitas   Float // Jumlah bahan yang dibutuhkan
+  satuanPakai String // Satuan bahan yang digunakan dalam resep (mungkin berbeda dengan satuan stok)
+
+  @@unique([idProduk, idBahan]) // Satu produk hanya bisa memiliki satu resep untuk bahan yang sama
+  @@map("resep")
+}
+
+model SnapshotStokBahan {
+  id      Int      @id @default(autoincrement())
+  idStok  Int
+  tanggal DateTime
+  jumlah  Int
+
+  stok StokBahan @relation(fields: [idStok], references: [id])
+
+  @@map("snapshot_stok_bahan")
+}
+
+model Pesanan {
+  id               String            @id @default(uuid())
+  waiterId         Int? // Kosong untuk pesanan mandiri pelanggan (QR)
+  waiter           Karyawan?         @relation("WaiterOrders", fields: [waiterId], references: [id], onDelete: Restrict)
+  kokiId           Int?
+  koki             Karyawan?         @relation("KokiOrders", fields: [kokiId], references: [id])
+  totalHarga       Float             @default(0)
+  status           StatusPesanan     @default(DIBUAT)
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @default(now()) @updatedAt
+  sumber           SumberPesanan     @default(WAITER)
+  mejaId           String?
+  meja             Meja?             @relation(fields: [mejaId], references: [id], onDelete: Restrict)
+  mejaNomor        String? // Salinan nomor meja saat pesanan dibuat (riwayat tetap utuh walau meja diubah)
+  pelangganId      String?
+  pelanggan        Pelanggan?        @relation(fields: [pelangganId], references: [id], onDelete: Restrict)
+  catatan          String?
+  kunciIdempotensi String?
+  Pembayaran       Pembayaran[]
+  OrderItem        OrderItem[]
+  TransaksiMidtrans TransaksiMidtrans[]
+
+  @@unique([pelangganId, kunciIdempotensi])
+  @@index([pelangganId, createdAt])
+  @@index([mejaId, status])
+  @@map("pesanan")
+}
+
+model OrderItem {
+  id          String  @id @default(uuid())
+  orderId     String
+  order       Pesanan @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  productId   String
+  product     Produk  @relation(fields: [productId], references: [id])
+  quantity    Int
+  hargaSatuan Float
+
+  @@map("order_item")
+}
+
+model Pembayaran {
+  id        String   @id @default(uuid())
+  orderId   String   @unique
+  pesanan   Pesanan  @relation(fields: [orderId], references: [id])
+  metode    String
+  jumlah    Float
+  kembalian Float?
+  createdAt DateTime @default(now())
+
+  @@map("pembayaran")
+}
+
+model LaporanKeuangan {
+  id              String   @id @default(uuid())
+  totalPendapatan Float
+  tanggal         DateTime @default(now())
+
+  @@map("laporan_keuangan")
+}
+
+model LaporanTransaksi {
+  id              String   @id @default(uuid())
+  totalTransaksi  Int
+  totalPendapatan Float
+  tanggal         DateTime @default(now())
+
+  @@map("laporan_transaksi")
+}
+
+model Meja {
+  id                 String    @id @default(uuid())
+  nomor              String    @unique
+  nama               String?
+  kapasitas          Int       @default(4)
+  aktif              Boolean   @default(true)
+  qrToken            String    @unique // Token acak (tidak berurutan) yang dikodekan pada QR Code
+  qrDiregenerasiPada DateTime  @default(now())
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+  pesanan            Pesanan[]
+
+  @@map("meja")
+}
+
+// Identitas tamu (tanpa login) yang dibuat saat QR Code dipindai.
+model Pelanggan {
+  id         String    @id @default(uuid())
+  nama       String?
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @default(now()) @updatedAt
+  pesanan    Pesanan[]
+
+  @@map("pelanggan")
+}
+
+// Satu baris per percobaan pembayaran Midtrans (satu pesanan bisa punya beberapa percobaan).
+model TransaksiMidtrans {
+  id                    String          @id @default(uuid())
+  pesananId             String
+  pesanan               Pesanan         @relation(fields: [pesananId], references: [id], onDelete: Restrict)
+  midtransOrderId       String          @unique // order_id yang dikirim ke Midtrans
+  snapToken             String?
+  redirectUrl           String?
+  grossAmount           Int // Rupiah, bilangan bulat (sama persis dengan yang dikirim ke Midtrans)
+  status                StatusTransaksi @default(MENUNGGU)
+  midtransTransactionId String?
+  paymentType           String?
+  fraudStatus           String?
+  statusMidtrans        String? // transaction_status terakhir dari Midtrans
+  waktuTransaksi        DateTime?
+  waktuSettlement       DateTime?
+  catatan               String?
+  createdAt             DateTime        @default(now())
+  updatedAt             DateTime        @default(now()) @updatedAt
+
+  @@index([pesananId, createdAt])
+  @@index([status, createdAt])
+  @@map("transaksi_midtrans")
+}
